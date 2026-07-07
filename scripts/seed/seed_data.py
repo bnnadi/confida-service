@@ -18,7 +18,7 @@ from typing import List, Dict, Any
 from sqlalchemy.orm import Session
 from sqlalchemy import create_engine
 from app.database.models import (
-    User, InterviewSession, Question, Answer, 
+    Organization, User, InterviewSession, Question, Answer,
     UserPerformance, AnalyticsEvent, AgentConfiguration
 )
 from app.services.auth_service import AuthService
@@ -32,29 +32,42 @@ logger = logging.getLogger(__name__)
 # Sample data
 DEMO_USERS = [
     {
+        "email": "member.dev@confida.local",
+        "name": "CareerForward Member",
+        "password": "DevPass123!",
+        "role": "user",
+        "organization_name": "CareerForward",
+        "is_active": True,
+    },
+    {
+        "email": "admin.dev@confida.local",
+        "name": "CareerForward Admin",
+        "password": "DevPass123!",
+        "role": "enterprise",
+        "organization_name": "CareerForward",
+        "is_active": True,
+    },
+    {
         "email": "demo@confida.com",
         "name": "Demo User",
         "password": "demo123456",
-        "is_active": True
-    },
-    {
-        "email": "john.doe@example.com",
-        "name": "John Doe",
-        "password": "password123",
-        "is_active": True
+        "role": "user",
+        "is_active": True,
     },
     {
         "email": "jane.smith@example.com",
         "name": "Jane Smith",
         "password": "password123",
-        "is_active": True
+        "role": "user",
+        "is_active": True,
     },
     {
         "email": "admin@confida.com",
         "name": "Admin User",
         "password": "admin123456",
-        "is_active": True
-    }
+        "role": "enterprise",
+        "is_active": True,
+    },
 ]
 
 SAMPLE_JOB_DESCRIPTIONS = [
@@ -130,17 +143,54 @@ SAMPLE_ANSWERS = [
     "For data preprocessing, I typically start by exploring the dataset to understand its structure and identify patterns in missing data. I use techniques like mean imputation, forward/backward filling, or model-based imputation depending on the data type and context."
 ]
 
+def create_or_get_organizations(db: Session) -> Dict[str, Organization]:
+    """Create organizations referenced by demo users and return a lookup map."""
+    logger.info("Ensuring demo organizations exist...")
+    org_names = sorted({
+        user["organization_name"]
+        for user in DEMO_USERS
+        if user.get("organization_name")
+    })
+    organizations: Dict[str, Organization] = {}
+
+    for org_name in org_names:
+        existing_org = db.query(Organization).filter(Organization.name == org_name).first()
+        if existing_org:
+            organizations[org_name] = existing_org
+            logger.info(f"Organization {org_name} already exists, reusing it.")
+            continue
+
+        domain_slug = org_name.lower().replace(" ", "")
+        new_org = Organization(name=org_name, domain=f"{domain_slug}.local")
+        db.add(new_org)
+        db.flush()
+        organizations[org_name] = new_org
+        logger.info(f"Created organization: {org_name}")
+
+    db.commit()
+    return organizations
+
+
 def create_demo_users(db: Session) -> List[User]:
     """Create demo users with hashed passwords."""
     logger.info("Creating demo users...")
     auth_service = AuthService(db)
     created_users = []
+    organizations = create_or_get_organizations(db)
     
     for user_data in DEMO_USERS:
+        org_id = organizations[user_data["organization_name"]].id if user_data.get("organization_name") else None
+
         # Check if user already exists
         existing_user = db.query(User).filter(User.email == user_data["email"]).first()
         if existing_user:
-            logger.info(f"User {user_data['email']} already exists, skipping...")
+            existing_user.name = user_data["name"]
+            existing_user.password_hash = auth_service.get_password_hash(user_data["password"])
+            existing_user.role = user_data.get("role", existing_user.role)
+            existing_user.organization_id = org_id
+            existing_user.is_active = user_data["is_active"]
+            existing_user.last_login = datetime.utcnow() - timedelta(days=1)
+            logger.info(f"User {user_data['email']} already exists, updated demo credentials and org linkage.")
             created_users.append(existing_user)
             continue
         
@@ -149,9 +199,11 @@ def create_demo_users(db: Session) -> List[User]:
             email=user_data["email"],
             name=user_data["name"],
             password_hash=auth_service.get_password_hash(user_data["password"]),
+            role=user_data.get("role", "user"),
+            organization_id=org_id,
             is_active=user_data["is_active"],
             created_at=datetime.utcnow(),
-            last_login=datetime.utcnow() - timedelta(days=1)
+            last_login=datetime.utcnow() - timedelta(days=1),
         )
         
         db.add(user)

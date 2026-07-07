@@ -5,11 +5,51 @@ Tests the complete flow of interview-related endpoints including
 question generation, answer analysis, and session management.
 """
 import pytest
+import uuid
 from unittest.mock import AsyncMock
+
+from app.services.ai_client import AIServiceUnavailableError
 
 
 class TestInterviewEndpoints:
     """Test cases for interview API endpoints."""
+
+    @pytest.mark.integration
+    def test_generate_questions_success(
+        self, client, sample_generate_request, mock_ai_client, override_auth, override_ai_client
+    ):
+        """Test successful structured question generation."""
+        override_auth({"id": 1, "email": "test@example.com", "is_admin": False})
+        override_ai_client(mock_ai_client)
+
+        response = client.post("/api/v1/questions/generate", json=sample_generate_request)
+
+        assert response.status_code == 200
+        data = response.json()
+        assert "questions" in data
+        assert len(data["questions"]) > 0
+        for question in data["questions"]:
+            assert "question_id" in question
+            uuid.UUID(question["question_id"])
+
+    @pytest.mark.integration
+    def test_generate_questions_ai_fallback(
+        self, client, sample_generate_request, override_auth, override_ai_client
+    ):
+        """Test question generation falls back when AI service is unavailable."""
+        mock_ai_client = AsyncMock()
+        mock_ai_client.generate_questions_structured = AsyncMock(
+            side_effect=AIServiceUnavailableError("AI service unavailable")
+        )
+        override_auth({"id": 1, "email": "test@example.com", "is_admin": False})
+        override_ai_client(mock_ai_client)
+
+        response = client.post("/api/v1/questions/generate", json=sample_generate_request)
+
+        assert response.status_code == 200
+        data = response.json()
+        assert "questions" in data
+        assert len(data["questions"]) > 0
     
     @pytest.mark.integration
     def test_parse_job_description_success(self, client, sample_parse_request, mock_ai_client, override_auth, override_ai_client):

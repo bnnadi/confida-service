@@ -5,6 +5,7 @@ Handles persistence of questions to PostgreSQL and synchronization with Qdrant v
 """
 from typing import List, Dict, Optional
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 from app.database.models import Question
 from app.database.qdrant_config import QdrantConfig, QDRANT_AVAILABLE
 from app.utils.logger import get_logger
@@ -30,7 +31,7 @@ class QuestionStoreService:
             db_session: Database session (sync or async)
         """
         self.db_session = db_session
-        self.is_async = hasattr(db_session, 'execute')
+        self.is_async = isinstance(db_session, AsyncSession)
         self.qdrant_config = QdrantConfig()
         self.qdrant_client = None
         

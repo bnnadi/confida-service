@@ -10,6 +10,7 @@ the question database when AI service fails.
 from typing import Dict, Any, List, Callable, Optional
 from app.utils.logger import get_logger
 from sqlalchemy import select, or_
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
 logger = get_logger(__name__)
@@ -203,7 +204,7 @@ class FallbackService:
             from app.database.models import Question
             
             # Determine if session is async
-            is_async = hasattr(db_session, 'execute')
+            is_async = isinstance(db_session, AsyncSession)
             
             # Normalize role for matching (lowercase for consistency)
             role_lower = role.lower()

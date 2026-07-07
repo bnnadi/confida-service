@@ -30,11 +30,12 @@ os.environ["ASYNC_DATABASE_MONITORING_ENABLED"] = "false"
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, event
 from sqlalchemy.orm import sessionmaker
+from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker, AsyncSession
 from app.main import app
 from app.database.models import Base
 from app.middleware.auth_middleware import get_current_user_required, get_current_admin, get_enterprise_user
 from app.dependencies import get_ai_client_dependency
-from app.services.database_service import get_db
+from app.services.database_service import get_db, get_async_db
 
 # Set up basic test environment
 @pytest.fixture(scope="session", autouse=True)
@@ -94,6 +95,14 @@ def test_db_engine():
     Base.metadata.create_all(bind=engine)
     return engine
 
+
+def _async_database_url(sync_url: str) -> str:
+    if sync_url.startswith("sqlite"):
+        return sync_url.replace("sqlite://", "sqlite+aiosqlite://", 1)
+    if sync_url.startswith("postgresql"):
+        return sync_url.replace("postgresql://", "postgresql+asyncpg://", 1)
+    return sync_url
+
 @pytest.fixture
 def test_db_session(test_db_engine):
     """Create test database session with transaction rollback for isolation."""
@@ -126,21 +135,38 @@ def db_session(test_db_session):
 
 # FastAPI client fixture - function-scoped with get_db override for consistency
 @pytest.fixture
-def client(db_session):
+def client(db_session, test_db_engine):
     """Create FastAPI test client with get_db overridden to use test db_session.
     
     Ensures the app sees fixture data (sample_user, etc.) in the same transaction.
     Integration and E2E conftests provide their own client; this is the default.
     """
+    async_url = _async_database_url(str(test_db_engine.url))
+    connect_args = {"check_same_thread": False} if "sqlite" in async_url else {}
+    async_engine = create_async_engine(async_url, connect_args=connect_args)
+    async_session_factory = async_sessionmaker(
+        async_engine,
+        class_=AsyncSession,
+        expire_on_commit=False,
+    )
+
     def override_get_db():
         yield db_session
 
+    async def override_get_async_db():
+        async with async_session_factory() as session:
+            yield session
+
     app.dependency_overrides[get_db] = override_get_db
+    app.dependency_overrides[get_async_db] = override_get_async_db
     try:
         with TestClient(app) as c:
             yield c
     finally:
         app.dependency_overrides.pop(get_db, None)
+        app.dependency_overrides.pop(get_async_db, None)
+        import asyncio
+        asyncio.get_event_loop().run_until_complete(async_engine.dispose())
 
 
 @pytest.fixture
@@ -327,6 +353,12 @@ def mock_ai_client():
     client.generate_questions = AsyncMock(return_value=questions_data)
     client.generate_questions_structured = AsyncMock(return_value={
         "questions": questions_data,
+        "identifiers": {
+            "skills": [],
+            "focus_areas": [],
+            "difficulty": "medium",
+            "tone": "professional",
+        },
         "embedding_vectors": {}
     })
     client.analyze_answer = AsyncMock(return_value={
@@ -345,6 +377,16 @@ def sample_parse_request():
         "role": "Python Developer",
         "jobDescription": "We are looking for a Python developer with 5+ years of experience in Django and Flask. Strong debugging skills required.",
         "service": "openai"
+    }
+
+
+@pytest.fixture
+def sample_generate_request():
+    """Sample request data for structured question generation."""
+    return {
+        "role_name": "Python Developer",
+        "job_description": "We are looking for a Python developer with 5+ years of experience in Django and Flask. Strong debugging skills required.",
+        "include_voice": False,
     }
 
 @pytest.fixture
